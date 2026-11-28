@@ -78,20 +78,20 @@ For actionable missing-model-image tasks that request a `半身图`, determine t
 
 ### Half-body and detail-preservation references
 
-- If an accurate full-body source already exists and only the composition must become upper-body or lower-body, prefer deterministic cropping/reframing. Do not ask a generative model to redraw unchanged clothing, shoes, or product details without need.
-- If a generated lower-body front view is necessary, use the accurate full-body front model image and the front flat lay. Do not use a previous half-body output alone.
-- If a generated lower-body back view is necessary, use the accurate full-body back model image and the back flat lay. When no accurate back model exists, first produce it from the verified product-accurate front model plus the back flat lay only.
+- For missing half-body images, first crop the model base to the product-relative scope, then perform product try-on on that crop. Do not crop a finished full-body try-on as the final half-body deliverable. Visually choose and record each crop box; there is no fixed percentage standard. If half and full images share the model, vary the half-body base pose slightly before try-on and record pose_variation.
+- For a generated lower-body front, use a verified cropped model base and matching front product reference; first perform try-on on the crop.
+- For a half-body back view, use the verified half-body front produced by crop-first try-on and the matching back product reference, preserving the lower-body scope.
 - For full-length pants, explicitly preserve full length. Reject any result that becomes shorts, jorts, or cropped pants.
 - Preserve the source footwear. When boots or high-top shoes are present, require pant legs to fall naturally outside the shafts; do not tuck the pants into the shafts or stack the hems on top of them.
 - During pants try-on, visually record `waist_accessory: belt|chain|visible_underwear|sash|none`. Remove any original waist accessory that is not part of the target product. Do not let `keep all other clothing unchanged` override this removal.
 - For back views, map reference roles as Figure 1 model and Figure 2 back flat. State that Figure 2 is authoritative for back pockets, seams, graphics, labels, hardware, and trims. Do not attach the front flat lay.
 - Before treating an existing full-body model image as accurate, visually record `source_qc.manual_verified`, `source_qc.product_accurate`, `source_qc.waist_accessory`, `source_qc.footwear_type`, and `source_qc.pant_leg_placement` for that source. File naming, API success, or an older manifest is not proof of accuracy.
 - For pants, any non-product belt, waist chain, sash, exposed underwear waistband, or other waist accessory fails source QC. Full-length pants tucked into or stacked on boot/high-top shafts also fail source QC. Schedule a new product try-on before any angle, pose, identity, or crop step that depends on that source.
-- For detail-rich or asymmetric products, create a product-accurate full back before producing the back half-body composition. Do not rotate a generated half-front directly into a back half-body result.
+- For detail-rich or asymmetric products, use the verified product-accurate half-body front from crop-first try-on plus the back product reference for a requested half-body back; preserve the chosen scope and verify all back details.
 
 ## Task Splitting
 
-Split every compound request into atomic steps, then order those steps by dependency rather than spreadsheet position. Apply garment replacement, product try-on, or recolor before identity/view/pose generation that depends on the edited model.
+Split compound requests into atomic steps and order by dependency. For dressed-model angle/pose expansion, product correction comes first. For a paired half-body branch, the small base_pose variation occurs on the cropped base before try-on; this is base preparation, not expansion of an inaccurate dressed result.
 
 For unmatched tasks, make these decisions before generation:
 
@@ -99,7 +99,7 @@ For unmatched tasks, make these decisions before generation:
 2. Choose references by visual function, not filename or file size: model image for pose/angle; model plus matching front/back flat lay for product edits; current image plus a detail reference for local product-detail correction; target-action image plus identity image for model replacement.
 3. Record every atomic operation in `custom_steps`. Use `refs` for original reference filenames, `refs_from` for a prior step's `sets` key, and a short prompt containing only the requested visual change.
    For every step whose output name contains `半身`, also set `target_scope` to `upper_body` or `lower_body`; planning must fail when it is absent or inconsistent with the prompt.
-   Treat both `name` and `output_name` as output names for this validation. For lower-body generation, also record the accurate full-body source and matching flat-lay reference; an archived or prior half-body image alone is insufficient.
+   Treat both `name` and `output_name` as output names for this validation. For lower-body generation, record the verified cropped model base, crop_box and matching product reference; an archived half-body result alone is insufficient.
    Reject a plan that reuses a failed pants source without an earlier try-on correction. For back-angle steps, reject plans that include `front_flat`; the only product flat reference is `back_flat`.
 4. Mark bridge outputs as `intermediate: true` so they are stored in `过程文件`.
 
@@ -144,7 +144,7 @@ Examples:
 - Retry a complete generation only when the provider explicitly returns a terminal failure such as `failed`, `error`, `cancelled`, or a confirmed safety-review rejection. For an ambiguous submit, polling, timeout, or connection failure, recover using the existing provider task ID before considering another paid submission.
 - When the primary model is exhausted, use the entry written to `过程文件/AIGC生图回退请求.json`. Call Codex's built-in image generation tool first, using exactly the recorded prompt and reference-image order.
 - Save a successful built-in result to the recorded `output_base`, update the request status to `completed_builtin_imagegen`, append the result to `AIGC处理日志_<SKU>.txt`, and use that image for any dependent steps.
-- If the built-in tool fails or is blocked, call ToAPI `gemini-3.1-flash-image-official` with the same prompt and ordered references, `size=3:4`, `resolution=2K`, 600-second timeout, and one initial attempt plus two retries. Update the request status to `completed_gemini_fallback` when successful.
+- If the built-in tool fails or is blocked, call ToAPI `gemini-3.1-flash-image-official` with the same prompt and ordered references, `size=3:4`, `resolution=4K`, 600-second timeout, and one initial attempt plus two retries. Update the request status to `completed_gemini_fallback` when successful.
 - If Gemini also fails, set the request status to `failed_all_fallbacks` and log the built-in error, Gemini response/error, task ID when available, and the last confirmed state. Never omit the failed task from the final batch summary.
 
 ## Eagle Base Selection Details
@@ -156,3 +156,17 @@ Examples:
 - For tops that are not cropped, ensure the top hem can hang naturally rather than being tucked or hidden.
 - For pants candidates, record visible waist accessories and footwear type during visual review. Prefer a compatible base without a belt, waist chain, exposed waistband, boots, or high-tops when that avoids unnecessary product-detail conflicts; otherwise add the required removal or pant-leg placement instruction to the try-on prompt.
 - Record every Eagle decision in `eagle_selection`: candidate path, search tags, full-body check, background type, gender match, styling compatibility, batch uniqueness, visual uniqueness signature, category preference note, and manual verification.
+
+## Crop-first half-body planning and side views
+
+Missing half-body generation must use `crop_base` (intermediate, explicit pixel crop_box) -> optional `base_pose` (small natural variation when paired with a full-body image) -> `try_on` on that cropped base -> any requested half-body angle expansion. Record target_scope on all half-body steps. User-supplied already cropped bases require base_crop_verified=true. A final crop of a completed full-body try-on is invalid for these tasks. A pure spreadsheet crop-only request remains skipped.
+
+All side-image requests mean side_3_4, with visible front and side planes, never a strict 90-degree profile. Review both generated and resumed prompts for contradictory pure-profile wording. Default request settings are xhigh and 4K, 3:4; Sunburst VIP maps these to quality=xhigh and size=2448x3264 (native approximately 8MP, not long-edge 4K).
+
+Native size reference: https://developers.openai.com/api/docs/guides/image-prompting#model-parameters . For Sunburst, neither edge may exceed 3840, both must be multiples of 16, and total pixels must not exceed 8294400. Preserve user-approved dimensions; do not upscale and claim native 4K.
+
+## Specific product names in prompts
+
+Use the visually identified specific product name in generation prompts, such as `zip hoodie`, `denim shorts`, `jeans`, `denim jacket` or `knit top`. Do not use `garment`/`garments`, `upper garment`, `lower garment`, or an unresolved alternative such as `pants or shorts` as the target name. Do not replace these with equally vague target labels such as `item`, `product` or `clothing`. Record the verified name in `product_name`; the broad `garment_type` field remains for routing only. Name each component of a set. If the name is unknown, re-inspect the references and complete classification before generation; do not guess or use a generic fallback. Fill all product-name placeholders before submission. General preservation wording such as "all other clothing unchanged" may still refer to untargeted styling.
+
+Example: `Put the dark indigo denim shorts from Figure 2 on the man in Figure 1, preserving their knee length, fit and integrated red plaid waistband. Keep his pose and other clothing unchanged.` This wording is an example only; use the actual identified product and details.

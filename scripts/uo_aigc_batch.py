@@ -1,4 +1,6 @@
 import argparse
+from image_contracts import generation_body, crop_base, validate_composition_plan
+
 import base64
 import json
 import os
@@ -17,12 +19,13 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 API_BASE = "https://toapis.com/v1"
-DEFAULT_IMAGE_MODEL = "gemini-3-pro-image-preview"
+DEFAULT_IMAGE_MODEL = "gpt-image-2.5-sunburst-vip"
 DEFAULT_VISION_MODEL = "gemini-3.1-flash-lite-preview-official"
 CLASS_JSON_NAME = "AIGC视觉识别.json"
 CLASS_JSON_ASCII_NAME = "aigc_image_analysis.json"
 SIZE = "3:4"
-RESOLUTION = "2K"
+RESOLUTION = "4K"
+QUALITY = "xhigh"
 REQUEST_TIMEOUT = 600
 REQUEST_RETRY_COUNT = 2
 REQUEST_ATTEMPTS = 1 + REQUEST_RETRY_COUNT
@@ -251,6 +254,7 @@ def classify_one_image(path: Path, api_key: str, vision_model: str) -> dict[str,
         "shot_scope(full_body|upper_body|lower_body|unknown), "
         "garment_type(top|hoodie|pants|skirt|dress|set|unknown), model_gender(male|female|unknown), "
         "fit_notes(regular|fitted|boxy|oversized|baggy|jorts|loose|unknown plus short garment-specific notes), "
+        "product_name(specific visible product noun such as zip hoodie, denim shorts, jeans, denim jacket or knit top; unknown if not identifiable), "
         "pose_notes, product_side(front|back|unknown), confidence."
     )
     body = {
@@ -309,6 +313,7 @@ def classify(root: Path, tasks: list[dict[str, Any]], api_key: str | None, visio
             "actionable_tasks": task.get("actionable_mods", [task["first_mod"]]),
             "skipped_tasks": task.get("skipped_mods", []),
             "images": records,
+            "product_name": "",
             "front_flat": "",
             "back_flat": "",
             "base_model": "",
@@ -368,12 +373,31 @@ def missing_angles(first: str) -> list[str]:
     return out
 
 
-def garment_word(class_info: dict[str, Any], fallback: str = "garment") -> str:
+def garment_word(class_info: dict[str, Any], fallback: str = "unknown") -> str:
     for img in class_info.get("images", []):
         g = img.get("garment_type")
         if g and g != "unknown":
             return {"top": "top", "hoodie": "hoodie", "pants": "pants", "skirt": "skirt", "dress": "dress", "set": "outfit"}.get(g, fallback)
     return fallback
+
+
+def specific_product_name(class_info: dict[str, Any]) -> str:
+    """Resolve the verified target name, never the unrelated model-base outfit."""
+    candidates = [class_info.get("product_name"), class_info.get("target_product_name")]
+    flats = [img for img in class_info.get("images", []) if img.get("kind") == "flat"]
+    front = class_info.get("front_flat")
+    flats.sort(key=lambda img: img.get("file") != front)
+    candidates.extend(img.get("product_name") for img in flats)
+    for value in candidates:
+        if not str(value or "").strip():
+            continue
+        name = " ".join(str(value).split())
+        if name.casefold() in {"unknown", "other", "top", "bottom", "outfit", "set", "item", "product", "clothing", "apparel", "未知", "其他", "产品", "服装", "上装", "下装", "套装"}:
+            raise ValueError("Visually identify a specific product_name before generation")
+        if re.search(r"\bgarments?\b|\bpants\s+or\s+shorts\b|[{}<>]", name, re.I):
+            raise ValueError("product_name must be specific and fully resolved")
+        return name
+    raise ValueError("Missing product_name: re-inspect the target product; no generic fallback is allowed")
 
 
 def fit_notes_for(class_info: dict[str, Any], angle: str | None = None) -> str:
@@ -404,7 +428,9 @@ def fit_clause(fit_notes: str) -> str:
     return f", preserving the Figure 2 {note} fit"
 
 
-def prompt_for(kind: str, garment: str, fit_notes: str = "", image_model: str = "") -> str:
+def prompt_for(kind: str, product_name: str, fit_notes: str = "", image_model: str = "") -> str:
+    if kind in {"try_on", "color"}:
+        product_name = specific_product_name({"product_name": product_name})
     if kind == "angle_side":
         return "Adjust the model to a three-quarter side view in a full-body shot, with both arms hanging naturally by the sides and the head facing directly forward. Maintain the original head-to-body ratio and framing while ensuring the overall pose is natural and harmonious."
     if kind == "angle_back":
@@ -414,9 +440,9 @@ def prompt_for(kind: str, garment: str, fit_notes: str = "", image_model: str = 
     if kind == "angle_front":
         return "Adjust the character's pose to a full-body front view, with weight on one leg and a natural standing posture."
     if kind == "try_on":
-        return f"Replace the {garment} worn by the person in Figure 1 with the {garment} from Figure 2{fit_clause(fit_notes)}, keeping the person's pose and all other clothing from Figure 1 unchanged."
+        return f"Put the {product_name} from Figure 2 on the person in Figure 1{fit_clause(fit_notes)}, keeping the person's pose and all other clothing from Figure 1 unchanged."
     if kind == "color":
-        return f"Change the color of the {garment} worn by the person in Figure 1 to match the {garment} in Figure 2{fit_clause(fit_notes)}, while keeping the silhouette, pattern placement, trims, and decorative details consistent with Figure 2."
+        return f"Change the color of the {product_name} worn by the person in Figure 1 to match the {product_name} in Figure 2{fit_clause(fit_notes)}, while keeping the silhouette, pattern placement, trims, and decorative details consistent with Figure 2."
     if kind == "pose":
         return "将图中人物动作更改为双手放下，自然垂于身体两侧，并调整为立正站姿。"
     if kind == "same_person":
@@ -431,6 +457,10 @@ def validate_generation_prompt(prompt: str, sku: str = "") -> None:
     if not text:
         raise ValueError("Generation prompt is empty")
     forbidden = []
+    if re.search(r"\bgarments?\b|\bpants\s+or\s+shorts\b", text, re.I):
+        forbidden.append("generic product name; use the visually identified specific product")
+    if re.search(r"[<{](?:product_name|source_product_name|target_product_name|upper_product_name|lower_product_name|fit_notes)[>}]", text, re.I):
+        forbidden.append("unfilled product or fit placeholder")
     if re.search(r"\bSKU\b", text, re.I) or (sku and sku.lower() in text.lower()):
         forbidden.append("SKU")
     if re.search(r"(?:[A-Za-z]:[\\/]|\\\\[^\s]+[\\/])", text):
@@ -444,7 +474,7 @@ def validate_generation_prompt(prompt: str, sku: str = "") -> None:
         if re.search(pattern, text, re.I):
             forbidden.append(label)
     if forbidden:
-        raise ValueError(f"Prompt contains non-visual task information: {', '.join(forbidden)}")
+        raise ValueError(f"Prompt violates task or product-naming constraints: {', '.join(forbidden)}")
 
 
 def model_ref_for(class_info: dict[str, Any], sku_dir: Path, preferred: str | None = None) -> Path:
@@ -578,7 +608,7 @@ def custom_steps_for(class_info: dict[str, Any], sku_dir: Path) -> list[dict[str
         }
         if target_scope:
             step["target_scope"] = target_scope
-        for key in ("refs_from", "flat_angle", "extra_flat_angles", "sets", "move_color_refs", "reference_roles"):
+        for key in ("refs_from", "flat_angle", "extra_flat_angles", "sets", "move_color_refs", "reference_roles", "target_scope", "crop_box", "base_crop_verified", "same_model_full_body", "pose_variation"):
             if item.get(key):
                 step[key] = item[key]
         output_key = str(step.get("sets") or "").strip()
@@ -666,6 +696,7 @@ def build_steps(task: dict[str, Any], class_info: dict[str, Any], image_model: s
         validate_pants_source_plan(class_info, custom_steps)
         for step in custom_steps:
             validate_generation_prompt(step["prompt"], sku)
+        validate_composition_plan(custom_steps, "；".join(task.get("actionable_mods") or [task.get("first_mod", "")]))
         return custom_steps
 
     items = task.get("actionable_mods") or [task["first_mod"]]
@@ -693,7 +724,7 @@ def build_steps(task: dict[str, Any], class_info: dict[str, Any], image_model: s
             "name": "正面产品上身基准图" if "front" not in requested_angles else "缺失模特正面图",
             "kind": "try_on",
             "refs": [eagle, flat_for(class_info, sku_dir, "front")],
-            "prompt": prompt_for("try_on", garment, fit_notes_for(class_info, "front"), image_model),
+            "prompt": prompt_for("try_on", specific_product_name(class_info), fit_notes_for(class_info, "front"), image_model),
             "sets": "accurate_front",
             "intermediate": "front" not in requested_angles,
             "source_modification": "；".join(items),
@@ -717,7 +748,7 @@ def build_steps(task: dict[str, Any], class_info: dict[str, Any], image_model: s
                     "name": f"模特{ {'front': '正面', 'side': '侧面', 'back': '背面'}.get(angle, '') }图产品处理",
                     "kind": correction_kind,
                     "refs": [ref, flat_for(class_info, sku_dir, flat_angle)],
-                    "prompt": prompt_for(correction_kind, garment, fit_notes_for(class_info, flat_angle), image_model),
+                    "prompt": prompt_for(correction_kind, specific_product_name(class_info), fit_notes_for(class_info, flat_angle), image_model),
                     "sets": output_key,
                     "intermediate": bool(requested_angles and angle not in requested_angles and not product_output_requested),
                     "source_modification": "；".join(product_items),
@@ -781,6 +812,7 @@ def build_steps(task: dict[str, Any], class_info: dict[str, Any], image_model: s
     validate_pants_source_plan(class_info, steps)
     for step in steps:
         validate_generation_prompt(step["prompt"], sku)
+    validate_composition_plan(steps, "；".join(task.get("actionable_mods") or [task.get("first_mod", "")]))
     return steps
 
 
@@ -835,10 +867,9 @@ def poll_task(task_id: str, api_key: str) -> Any:
 
 
 def generate_image(prompt: str, refs: list[Path], api_key: str, model: str) -> dict[str, Any]:
+    validate_generation_prompt(prompt)
     uploads = [upload_image(ref, api_key) for ref in refs]
-    body = {"model": model, "prompt": prompt, "size": SIZE, "n": 1, "image_urls": [u["url"] for u in uploads], "metadata": {"resolution": RESOLUTION}}
-    if model == "gpt-image-2-vip":
-        body = {"model": model, "prompt": prompt, "n": 1, "size": SIZE, "resolution": RESOLUTION, "quality": "medium", "image_urls": [u["url"] for u in uploads], "response_format": "url"}
+    body = generation_body(model, prompt, [u["url"] for u in uploads], QUALITY, RESOLUTION)
     resp = request_with_retry("POST", f"{API_BASE}/images/generations", headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, json=body)
     payload = safe_json(resp)
     if resp.status_code >= 400:
@@ -1024,6 +1055,7 @@ def process_sku(task: dict[str, Any], class_info: dict[str, Any], api_key: str, 
     color_refs_to_move: set[Path] = set()
     try:
         steps = build_steps(task, class_info, model)
+        validate_composition_plan(steps, "；".join(task.get("actionable_mods") or [task.get("first_mod", "")]))
     except Exception as exc:
         record["status"] = "failed"
         record["errors"].append(repr(exc))
@@ -1047,6 +1079,14 @@ def process_sku(task: dict[str, Any], class_info: dict[str, Any], api_key: str, 
                 if step.get("flat_angle"):
                     refs.append(flat_for(class_info, sku_dir, step["flat_angle"]))
             append_log(log_path, {"time": now(), "event": "subtask_start", "step": step, "output_base": str(out_base), "prompt": step["prompt"], "reference_images": [str(r) for r in refs]})
+            if step.get("kind") == "crop_base":
+                if len(refs) != 1:
+                    raise ValueError("crop_base requires exactly one model base")
+                saved = [crop_base(refs[0], out_base.with_suffix(".png"), step.get("crop_box"))]
+                append_log(log_path, {"time":now(),"event":"base_crop","crop_box":step.get("crop_box"),"saved_outputs":saved})
+                if step.get("sets"):
+                    produced[step["sets"]] = Path(saved[0])
+                continue
             generation_started = True
             result, primary_attempts = generate_image_with_retry(
                 step["prompt"], refs, api_key, model, log_path

@@ -1,6 +1,6 @@
 ---
 name: uo-aigc-model-image-processor
-description: Batch workflow for reading apparel AIGC modification tasks from Excel spreadsheets and processing SKU folders with ToAPIs image generation. Use when Codex needs to handle Chinese "修改意见" columns for model-image missing-angle generation, model pose edits, adding model angles, same-style color changes, same-person model replacement, product try-on from flat lays, Eagle MCP model-base selection, per-SKU logs, and 3:4 2K output naming.
+description: Batch workflow for reading apparel AIGC modification tasks from Excel spreadsheets and processing SKU folders with ToAPIs image generation. Use when Codex needs to handle Chinese "修改意见" columns for model-image missing-angle generation, model pose edits, adding model angles, same-style color changes, same-person model replacement, product try-on from flat lays, Eagle MCP model-base selection, per-SKU logs, and 3:4 4K output naming.
 ---
 
 # UO AIGC Model Image Processor
@@ -15,7 +15,7 @@ Use this skill for spreadsheet-driven apparel model-image AIGC batches. The core
 4. For every target SKU folder, run visual classification before generation:
    - image kind: `model`, `flat`, `detail`, `other`
    - view: `front`, `side_3_4`, `back`, `unknown`
-   - garment type and visible product side
+   - broad garment_type for routing, specific product_name from visual evidence, and visible product side
    - shot scope: `full_body`, `upper_body`, `lower_body`, or `unknown`
    - product fit/silhouette notes, such as `regular`, `fitted`, `boxy`, `oversized`, `baggy`, `jorts`, or short combinations like `oversized mesh jersey`
    - model gender, model angle, pose notes
@@ -30,29 +30,36 @@ Use this skill for spreadsheet-driven apparel model-image AIGC batches. The core
    - garment try-on uses one model image plus the correct flat lay.
    - color change uses the just-generated/current model image plus the correct flat lay.
 7. Read all actionable items in spreadsheet order, then reorder their atomic steps by dependency within each SKU: product correction first, identity normalization when requested, then missing views and pose edits. Do not combine angle generation with recolor or try-on in one prompt.
-   - Interpret requested model `半身图` by the target product: tops, hoodies, jackets, and other upper-body products require an upper-body image; pants, skirts, shorts, and other lower-body products require a lower-body image. Never use an ambiguous generic half-body composition.
-   - Record `target_scope=upper_body` or `target_scope=lower_body` on every half-body `custom_steps` entry and visually verify the final framing before accepting it.
-   - Apply the half-body scope rule to every plan source, including generated plans, hand-written `custom_steps`, external batch plans, resumed manifests, and legacy helper scripts. Before submitting any existing plan, revalidate it against the current skill; stale plans are not grandfathered in.
+   - Missing half-body model images follow crop-first try-on: visually choose a product-relative crop on the model base, save that cropped base in `过程文件`, then put the product on that cropped model. Do not produce the final half-body deliverable by cropping a completed full-body try-on.
+   - Upper-body products require `target_scope=upper_body`; pants, shorts, skirts and other lower-body products require `target_scope=lower_body`. Choose each crop from visible body and garment boundaries, retain the complete product and useful margin, and record its actual `crop_box`. Do not use universal fixed height percentages.
+   - When the same model needs both half-body and full-body images, keep identity and styling consistent but make a small natural pose variation for the half-body branch before try-on. Record the concrete variation in `pose_variation`; check that the poses differ without hiding product details. A separate `base_pose` step may edit the cropped model base before try-on.
+   - Every final half-body step must descend from a try-on performed on a verified cropped base. Record `base_crop_verified=true` for a supplied pre-cropped base, or use an intermediate `crop_base` step followed by `try_on`. Revalidate resumed plans; final full-body-to-half-body crop steps are obsolete.
+   - Every requested side image means a three-quarter side view (`side_3_4`), including wording such as side/侧面/侧视. Show both the front and one side of the body; do not turn it into a pure 90-degree profile. Preserve the requested upper/lower/full-body scope.
    - Before reusing any existing or previously generated full-body source, visually verify it again under the current rules. Do not infer accuracy from its filename, age, API completion status, or presence in a prior manifest.
    - For pants sources, record and verify product accuracy, waist accessories, footwear type, and pant-leg placement. A belt, waist chain, sash, exposed underwear waistband, or other non-product waist accessory makes the source invalid. Full-length pants tucked into or stacked on boot/high-top shafts also make the source invalid.
-   - An invalid full-body source must be sent through a new product try-on step before back/side/pose expansion or half-body cropping. Do not reuse or crop the invalid source.
-   - When a verified accurate full-body image exists and the requested half-body result is only a tighter composition, prefer a deterministic crop/reframe that preserves the original pixels. If generation is necessary, use the accurate full-body model image plus the matching flat lay; never regenerate a lower-body view from an old half-body image alone.
+   - An invalid dressed model cannot be reused for angle expansion. For a half-body task, choose a clean model base, crop it first, then perform a new product try-on; never reuse invalid product details.
    - For pants, record whether the product is `short` or `full_length`. A full-length product must remain full length; reject any prompt or output that turns it into shorts.
    - If an actionable item does not match a known task type, visually infer whether it can be completed in one generation or needs dependent steps.
    - Select the exact references for each atomic step and write concise task-specific prompts in `custom_steps` inside the verified classification JSON.
    - Do not generate an unmatched task until this plan is complete; never fall back to a vague generic prompt.
-8. Generate images with ToAPIs using `size=3:4`, `resolution=2K`, and a 600-second timeout. The retry policy is one initial attempt plus two retries, for three total attempts. Retry a complete generation only after the provider explicitly reports a terminal failure; recover an existing task ID after an ambiguous network or polling failure instead of submitting a duplicate paid task.
+8. Generate images with ToAPIs with `quality=xhigh`, a 4K target and a 3:4 aspect ratio, and a 600-second timeout. The retry policy is one initial attempt plus two retries, for three total attempts. Retry a complete generation only after the provider explicitly reports a terminal failure; recover an existing task ID after an ambiguous network or polling failure instead of submitting a duplicate paid task.
    - After the primary model's attempts are exhausted, read `过程文件/AIGC生图回退请求.json` and call Codex's built-in image generation tool with exactly the recorded prompt and reference images. Save the successful result at the recorded `output_base`, preserve the requested final/intermediate location, and continue dependent steps from that image.
-   - If the built-in image generation call also fails or is blocked, call ToAPI model `gemini-3.1-flash-image-official` with the same prompt and references, `size=3:4`, `resolution=2K`, a 600-second timeout, and the same one-initial-plus-two-retries policy.
+   - If the built-in image generation call also fails or is blocked, call ToAPI model `gemini-3.1-flash-image-official` with the same prompt and references, `size=3:4`, `resolution=4K`, a 600-second timeout, and the same one-initial-plus-two-retries policy.
    - Do not skip directly to Gemini while the built-in fallback is available. Do not change the prompt or references merely to evade a safety decision. Record every primary failure, built-in result/error, Gemini task ID/response, and saved output in the SKU log and update the fallback request status.
    - If both fallbacks fail, keep all recovery handles and mark only that atomic step as finally failed; do not silently accept a missing image or rerun completed paid tasks.
 9. For every processed SKU folder, create a `过程文件` folder before generation. Put intermediate step outputs and process artifacts there when a generated image is only a bridge to a later step.
 10. Save final outputs in each SKU folder as `AIGC+修改内容+序号`.
 11. Write `AIGC处理日志_<SKU>.txt` in each SKU folder with all actionable/skipped items, reference image paths, prompts, API request metadata, and responses/errors.
 
+## Generation Settings
+
+Default to ToAPI `gpt-image-2.5-sunburst-vip`, `quality=xhigh`, and native 2448x3264 pixels for 3:4 (about 8 megapixels; this is not a 3840-pixel-long-edge 4K image). Keep API settings outside the image prompt. Respect a user's explicit model choice; never silently substitute a channel. Normal `gpt-image-2.5-sunburst`/`flare` fixes quality at high and ignores xhigh, so disclose the limitation and resolve that choice before paid generation. VIP/Official use pixel `size`; normal uses ratio `size` plus `resolution=4K`. OpenAI custom dimensions require both edges divisible by 16, edges <=3840 and 655360–8294400 total pixels. A 3072x4096 request is invalid. When a user insists on native 4K long edge plus strict 3:4, explain the incompatibility and resolve size/aspect/model rather than resizing or silently relabeling a smaller output. The user-selected 3:4 default here is native 2448x3264; record it explicitly. Record requested and actual dimensions separately. Other models use their verified provider schema.
+
 ## Prompt Rules
 
-Keep prompts short and task-specific. Do not include SKU, product type labels, background constraints, watermarks, API settings, or execution notes.
+Keep prompts short and task-specific.
+
+Use the visually identified specific product name in generation prompts, such as `zip hoodie`, `denim shorts`, `jeans`, `denim jacket` or `knit top`. Do not use `garment`/`garments`, `upper garment`, `lower garment`, or an unresolved alternative such as `pants or shorts` as the target name. Do not replace these with equally vague target labels such as `item`, `product` or `clothing`. Record the verified name in `product_name`; the broad `garment_type` field remains for routing only. Name each component of a set. If the name is unknown, re-inspect the references and complete classification before generation; do not guess or use a generic fallback. Fill all product-name placeholders before submission. General preservation wording such as "all other clothing unchanged" may still refer to untargeted styling. Do not include SKU, internal classification field labels, background constraints, watermarks, API settings, or execution notes.
 
 If the user explicitly invokes `$uo-image-prompt-reference`, read it only as a non-binding prompt and reference-selection aid. Continue to analyze the actual task and images, and make the final prompt and reference choices yourself. Never read or apply that skill when the user has not explicitly requested it.
 
@@ -65,26 +72,26 @@ Use these patterns:
 - Angle to back with Gemini image models: `生成全身景别的背视图，人物重心放在其中一条腿上。`
 - Pose edit: `将图中人物动作更改为双手放下，自然垂于身体两侧，并调整为立正站姿。`
 - Same person: `将图1的模特替换为图2的模特，并保持图1的动作不变。`
-- Try-on: `Replace the garment worn by the person in Figure 1 with the garment from Figure 2, preserving the Figure 2 <fit_notes> fit, keeping the person's pose and all other clothing from Figure 1 unchanged.`
-- Color change: `Change the color of the garment worn by the person in Figure 1 to match the garment in Figure 2, preserving the Figure 2 <fit_notes> fit, while keeping the silhouette, pattern placement, trims, and decorative details consistent with Figure 2.`
+- Try-on: `Put the {product_name} from Figure 2 on the person in Figure 1, preserving its {fit_notes} fit, the person's pose and all other clothing from Figure 1.`
+- Color change: `Change the color of the {product_name} worn by the person in Figure 1 to match the {product_name} in Figure 2, preserving its {fit_notes} fit, silhouette, pattern placement, trims and decorative details.`
 
-Adjust garment words only when visually necessary, such as hoodie, pants, skirt, top, or dress.
+Replace every product-name placeholder with the specific visually verified product_name; retain the identified material or subtype when known (for example denim shorts rather than pants or shorts).
 
 For half-body outputs, use the product-specific scope rather than the phrase `half-body`:
 
-- Upper-body product: `Generate an upper-body e-commerce view of the same model, keeping the model's identity, garment, pose, background, and lighting unchanged.`
-- Lower-body product: `Generate a lower-body e-commerce view of the same model, keeping the model's identity, garment, pose, background, and lighting unchanged.`
+- Upper-body product: `Put the {product_name} from Figure 2 on the already cropped upper-body model base in Figure 1, keeping the model identity and selected pose unchanged.`
+- Lower-body product: `Put the {product_name} from Figure 2 on the already cropped lower-body model base in Figure 1, keeping the model identity and selected pose unchanged.`
 
 Reject the result during QC if an upper-body product is framed as a lower-body image, or a lower-body product is framed as an upper-body image. This does not make pure crop-only spreadsheet requests actionable; requests whose only instruction is to crop/trim an existing image remain skipped.
 
 For generated lower-body views, preserve product and styling anchors explicitly:
 
-- Front: use the accurate full-body front model image plus the front flat lay.
-- Back: use the accurate full-body back model image plus the back flat lay. If an accurate back model image does not exist, generate it from the verified product-accurate front model plus the back flat lay only. Do not send the front flat lay for back-view generation.
+- Front: use the verified cropped model base plus the matching front product reference for half-body try-on.
+- Back: use the verified accurate half-body front produced by crop-first try-on plus the back product reference, preserving the chosen framing. Do not send the front flat lay for back-view generation.
 - Keep the original footwear unchanged. If the base wears boots or high-top shoes and the product is full-length pants, state that the pant legs fall naturally outside the footwear and must not be tucked into or stacked on the shafts.
 - If the pants base has a belt, waist chain, exposed underwear waistband, sash, or other original waist accessory that is not part of the product, remove it during the product try-on step. This requirement overrides generic wording that keeps other clothing unchanged.
 - For back outputs, identify the back flat lay as authoritative and name any front-only details that must not be copied to the back.
-- For fine stripes, rhinestones, appliques, asymmetric hems, drawstrings, or other fragile details, do not create a back view directly from a newly generated half-front image. Use a full-body product-accurate source with the correct flat lay, then crop/reframe only after product details are correct.
+- For fine stripes, rhinestones, appliques, asymmetric hems, drawstrings or other fragile details, verify the crop-first try-on before expanding half-body views. Use the correct product side and inspect details at the generated framing.
 
 Reject lower-body results when pants length/class, waistband, pockets, seams, graphics, trims, footwear, or waist accessories disagree with the source references.
 
@@ -99,7 +106,7 @@ Important interpretation rule: for requests such as `缺失女模特正面、侧
 Use `scripts/uo_aigc_batch.py` as the reusable runner. Typical flow:
 
 ```powershell
-python "<SKILL_DIR>\scripts\uo_aigc_batch.py" `
+python scripts/uo_aigc_batch.py `
   --root "\\server\path\AIGC修改" `
   --excel "新建 Microsoft Excel 工作表.xlsx" `
   --mode classify
@@ -108,22 +115,22 @@ python "<SKILL_DIR>\scripts\uo_aigc_batch.py" `
 After correcting `AIGC视觉识别.json` or `aigc_image_analysis.json` and, when needed, adding Eagle base paths to the `eagle_base` fields, run:
 
 ```powershell
-python "<SKILL_DIR>\scripts\uo_aigc_batch.py" `
+python scripts/uo_aigc_batch.py `
   --root "\\server\path\AIGC修改" `
   --excel "新建 Microsoft Excel 工作表.xlsx" `
   --mode plan `
-  --image-model "gpt-image-2-vip"
+  --image-model "gpt-image-2.5-sunburst-vip"
 ```
 
 Review `AIGC任务计划.json` and each SKU log. Generate only after the task screening, visual classification, reference assignment, and step ordering are correct:
 
 ```powershell
 $env:TOAPIS_API_KEY="..."
-python "<SKILL_DIR>\scripts\uo_aigc_batch.py" `
+python scripts/uo_aigc_batch.py `
   --root "\\server\path\AIGC修改" `
   --excel "新建 Microsoft Excel 工作表.xlsx" `
   --mode generate `
-  --image-model "gpt-image-2-vip" `
+  --image-model "gpt-image-2.5-sunburst-vip" `
   --archive-old
 ```
 
@@ -133,7 +140,7 @@ The user can invoke the skill conversationally, for example: `使用 uo-aigc-mod
 
 When a SKU has no model image, use Eagle MCP before generation:
 
-- Prefer the configured `eagle-mcp` server. Its local endpoints are `http://127.0.0.1:41596/mcp` and `http://127.0.0.1:41596/sse`; on Windows, the usual STDIO proxy is `%APPDATA%/Eagle/Plugins/mcp-server/modules/mcp-proxy.js`, invoked with Node.js. Resolve `%APPDATA%` for the current user rather than hard-coding a profile path.
+- Prefer the locally configured Eagle MCP server. Use the endpoint and plugin location configured on the current installation.
 - Retrieve candidates through Eagle search, create a candidate contact sheet when needed, and visually inspect the candidates yourself before assigning one. Do not let filename or tags replace visual judgment.
 
 - Search tags such as `白底`, `白底图`, `男`, `女`.

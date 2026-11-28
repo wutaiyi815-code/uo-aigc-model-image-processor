@@ -1,4 +1,26 @@
-# UO AIGC Model Image Processor
+# uo-aigc-model-image-processor
+
+版本 **2026.11.28** · 发布日期 2026-11-28 · 入口 [SKILL.md](SKILL.md)
+
+## 用途
+
+读取 Excel 修改意见，逐 SKU 处理补模特图、补视角、改动作、上身、同款换色或保持同一模特等任务。
+
+## 在 Codex 中调用
+
+将仓库中的 Skill 文件夹放入 Codex 的 skills 目录，确认入口为 `SKILL.md`。在新对话中复制下面的指令并替换占位内容。
+
+```text
+使用 $uo-aigc-model-image-processor。处理「SKU 根目录」，需求表是「修改需求.xlsx」，按表格逐项分析并生成，模型为「模型名」。
+```
+
+## 输入与交付
+
+提供 Excel、SKU 直接子目录、正确产品的模特图及对应平铺图。脚本按表列和完整 SKU 对应。缺模特底图时可按配置使用 Eagle MCP。可明确点名提示词库作为参考。
+
+Python、openpyxl、Pillow、requests；通过 `TOAPIS_API_KEY` 配置。均按实际商品名和已确认的图序生成，交付结果、过程图和任务记录。
+
+## 详细说明
 
 从 Excel `SKU` 和 `修改意见` 列读取服装模特图任务，按 SKU 完成任务筛选、视觉分类、参考图规划、ToAPIs 生成、中间结果管理和日志汇总。
 
@@ -10,7 +32,7 @@
 | 类型 | Codex Skill 与 Python 批处理脚本 |
 | 创建时间 | 2026-07-09（源目录时间） |
 | 公开发布整理 | 2026-10-09 |
-| 版本 | `2026.10.09` |
+| 版本 | `2026.11.28` |
 | 入口 | [SKILL.md](SKILL.md) |
 | 可执行脚本 | [scripts/uo_aigc_batch.py](scripts/uo_aigc_batch.py) |
 | 状态 | 已通过本地静态与非付费流程验证 |
